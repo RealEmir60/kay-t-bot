@@ -1,0 +1,146 @@
+const fs = require('fs');
+const http = require('http');
+const {
+  Client, GatewayIntentBits: G, Events, SlashCommandBuilder: Slash, EmbedBuilder, MessageFlags,
+  ActionRowBuilder, ButtonBuilder, ButtonStyle,
+} = require('discord.js');
+
+const {
+  TOKEN, OWNER_IDS = '', KAYITCI_ROL_ID = '', KAYITSIZ_ROL_ID = '', KAYITLI_ROL_ID = '',
+  ERKEK_ROL_ID = '', KIZ_ROL_ID = '', KAYIT_KANAL_ID = '', SOHBET_KANAL_ID = '',
+  TAG = '', DURUM = 'Beyazatlı Family', PORT = 3000,
+} = process.env;
+if (!TOKEN) throw new Error('TOKEN ortam değişkeni eksik!');
+http.createServer((_, res) => res.end('Kayıt botu aktif')).listen(PORT);
+
+let db = { names: {}, staff: {} };
+try { db = JSON.parse(fs.readFileSync('data.json')); }
+catch { try { if (process.env.VERI_JSON) db = JSON.parse(process.env.VERI_JSON); } catch { console.error('VERI_JSON bozuk'); } }
+const save = () => fs.writeFileSync('data.json', JSON.stringify(db));
+
+const client = new Client({
+  intents: [G.Guilds, G.GuildMembers],
+  presence: { activities: [{ name: DURUM, state: DURUM, type: 4 }] },
+});
+
+const ids = (v) => v.split(',').map((s) => s.trim()).filter(Boolean);
+const isOwner = (i) => i.user.id === i.guild.ownerId || ids(OWNER_IDS).includes(i.user.id);
+const isStaff = (i) => isOwner(i) || i.member.roles.cache.some((r) => ids(KAYITCI_ROL_ID).includes(r.id));
+
+const card = (i, text, color = 0x5865f2) => new EmbedBuilder()
+  .setColor(color)
+  .setAuthor({ name: i.guild.name, iconURL: i.guild.iconURL() ?? undefined })
+  .setDescription(text.slice(0, 4096))
+  .setFooter({ text: i.user.tag, iconURL: i.user.displayAvatarURL() })
+  .setTimestamp();
+
+// Hedef üye, yetkiliden ve bottan aşağıda olmalı
+function check(i, m) {
+  if (!m || m.user.bot) throw new Error('Üye bulunamadı.');
+  if (m.id === i.guild.ownerId || (i.user.id !== i.guild.ownerId && m.roles.highest.position >= i.member.roles.highest.position))
+    throw new Error('Bu kişiye işlem yapamazsın.');
+  return m;
+}
+const swapRoles = (m, add) => {
+  const drop = [...ids(KAYITSIZ_ROL_ID), ...ids(KAYITLI_ROL_ID), ...ids(ERKEK_ROL_ID), ...ids(KIZ_ROL_ID), m.guild.id];
+  return m.roles.set([...m.roles.cache.keys()].filter((id) => !drop.includes(id)).concat(add));
+};
+
+const commands = [], run = {};
+function cmd(name, desc, build, fn) {
+  const s = new Slash().setName(name).setDescription(desc).setContexts(0);
+  build?.(s);
+  commands.push(s.toJSON());
+  run[name] = fn;
+}
+const user = (s) => s.addUserOption((o) => o.setName('kullanici').setDescription('Kullanıcı').setRequired(true));
+
+cmd('kayit', 'Üyeyi kaydet', (s) => {
+  user(s);
+  s.addStringOption((o) => o.setName('isim').setDescription('İsim').setRequired(true).setMaxLength(20));
+  s.addIntegerOption((o) => o.setName('yas').setDescription('Yaş').setRequired(true).setMinValue(13).setMaxValue(99));
+}, async (i) => {
+  const m = check(i, i.options.getMember('kullanici'));
+  if (!m.roles.cache.has(KAYITSIZ_ROL_ID)) throw new Error('Bu üye kayıtsız değil.');
+  const name = i.options.getString('isim'), age = i.options.getInteger('yas');
+  const button = (g, label, style) => new ButtonBuilder().setCustomId(`kayit:${g}:${m.id}:${age}:${name}`).setLabel(label).setStyle(style);
+  await i.editReply({
+    embeds: [card(i, `👤 Üye: ${m}\n📝 İsim: **${name}**\n🎂 Yaş: **${age}**\n\nCinsiyeti seç:`)],
+    components: [new ActionRowBuilder().addComponents(button('e', '👨 Erkek', ButtonStyle.Primary), button('k', '👩 Kız', ButtonStyle.Danger))],
+  });
+});
+
+cmd('kayitsiz', 'Üyeyi kayıtsıza at', user, async (i) => {
+  const m = check(i, i.options.getMember('kullanici'));
+  if (!KAYITSIZ_ROL_ID) throw new Error('KAYITSIZ_ROL_ID eksik.');
+  await swapRoles(m, ids(KAYITSIZ_ROL_ID));
+  await m.setNickname('Kayıtsız');
+  return `↩️ ${m} kayıtsıza atıldı.`;
+});
+cmd('isimler', 'Üyenin eski isimleri', user, (i) =>
+  db.names[i.options.getUser('kullanici').id]?.slice(-15).join('\n') || 'Kayıtlı isim yok.');
+cmd('teyit', 'Kayıt sıralaması', null, () => {
+  const top = Object.entries(db.staff).sort(([, a], [, b]) => b.e + b.k - (a.e + a.k)).slice(0, 10);
+  return '🏆 **Kayıt Sıralaması**\n\n' + (top.map(([id, v], n) => `${n + 1}. <@${id}>: **${v.e + v.k}** (Erkek ${v.e} • Kız ${v.k})`).join('\n') || 'Henüz kayıt yok.');
+});
+cmd('yedek', 'Kayıt verisini yedekle (sahip)', null, async (i) => {
+  if (!isOwner(i)) throw new Error('Sadece sahip kullanabilir.');
+  await i.editReply({ files: [{ attachment: Buffer.from(JSON.stringify(db)), name: 'veri.json' }] });
+});
+
+async function register(i, m, g, name, age) {
+  const role = g === 'e' ? ERKEK_ROL_ID : KIZ_ROL_ID;
+  if (!role || !KAYITSIZ_ROL_ID) throw new Error('Kayıt rol ID’leri Render’da eksik.');
+  if (!m.roles.cache.has(KAYITSIZ_ROL_ID)) throw new Error('Bu üye kayıtsız değil.');
+  const nick = `${TAG ? TAG + ' ' : ''}${name} | ${age}`.slice(0, 32);
+  await swapRoles(m, [...ids(role), ...ids(KAYITLI_ROL_ID)]);
+  await m.setNickname(nick);
+  (db.names[m.id] ??= []).push(nick);
+  (db.staff[i.user.id] ??= { e: 0, k: 0 })[g]++;
+  save();
+  await i.guild.channels.cache.get(SOHBET_KANAL_ID)
+    ?.send({ content: `🎉 ${m} aramıza katıldı, hoş geldin!`, allowedMentions: { users: [m.id] } }).catch(() => {});
+  return `✅ **Kayıt tamamlandı**\n\n👤 Üye: ${m}\n📝 İsim: **${nick}**\n🛡️ Kaydeden: ${i.user}`;
+}
+
+client.on(Events.InteractionCreate, async (i) => {
+  const button = i.isButton() && i.customId.startsWith('kayit:');
+  if (!i.inGuild() || !(button || i.isChatInputCommand())) return;
+  try {
+    if (!isStaff(i)) throw new Error('Bu işlemi sadece kayıt yetkilileri yapabilir.');
+    if (button) {
+      if (i.user.id !== i.message.interactionMetadata?.user.id) throw new Error('Butona sadece komutu kullanan basabilir.');
+      await i.deferUpdate();
+      const [, g, id, age, ...name] = i.customId.split(':');
+      const m = check(i, await i.guild.members.fetch(id).catch(() => null));
+      return await i.editReply({ embeds: [card(i, await register(i, m, g, name.join(':'), age))], components: [] });
+    }
+    await i.deferReply(i.commandName === 'yedek' ? { flags: MessageFlags.Ephemeral } : {});
+    const out = await run[i.commandName](i);
+    if (out) await i.editReply({ embeds: [card(i, out)] });
+  } catch (err) {
+    const msg = { embeds: [card(i, `❌ ${err.message}`, 0xed4245)], flags: MessageFlags.Ephemeral };
+    if (!button && i.deferred) await i.deleteReply().catch(() => {});
+    await (i.deferred || i.replied ? i.followUp(msg) : i.reply(msg)).catch(() => {});
+  }
+});
+
+client.on(Events.GuildMemberAdd, async (m) => {
+  if (m.user.bot || !KAYITSIZ_ROL_ID) return;
+  await m.roles.add(ids(KAYITSIZ_ROL_ID)).catch((e) => console.error(e.message));
+  await m.setNickname('Kayıtsız').catch(() => {});
+  const staff = ids(KAYITCI_ROL_ID);
+  await m.guild.channels.cache.get(KAYIT_KANAL_ID)?.send({
+    content: `${m} ${staff.map((r) => `<@&${r}>`).join(' ')}`,
+    allowedMentions: { users: [m.id], roles: staff },
+    embeds: [new EmbedBuilder().setColor(0x5865f2).setTitle(`${m.guild.name} • Hoş geldin!`)
+      .setDescription(`${m} aramıza katıldı.\n\n📅 Hesap açılışı: <t:${Math.floor(m.user.createdTimestamp / 1000)}:R>\n👥 Seninle **${m.guild.memberCount}** kişiyiz.\n\nKayıt için isim ve yaşını yaz.`)
+      .setThumbnail(m.user.displayAvatarURL({ size: 256 })).setTimestamp()],
+  }).catch((e) => console.error(e.message));
+});
+
+const setup = (g) => g.commands.set(commands).catch((e) => console.error(e.message));
+client.on(Events.GuildCreate, setup);
+client.once(Events.ClientReady, () => { console.log(`${client.user.tag} hazır`); client.guilds.cache.forEach(setup); });
+process.on('unhandledRejection', (e) => console.error(e));
+client.login(TOKEN);
