@@ -59,14 +59,15 @@ const user = (s) => s.addUserOption((o) => o.setName('kullanici').setDescription
 cmd('kayit', 'Üyeyi kaydet', (s) => {
   user(s);
   s.addStringOption((o) => o.setName('isim').setDescription('İsim').setRequired(true).setMaxLength(20));
-  s.addIntegerOption((o) => o.setName('yas').setDescription('Yaş').setRequired(true).setMinValue(13).setMaxValue(99));
 }, async (i) => {
   const m = check(i, i.options.getMember('kullanici'));
   if (!m.roles.cache.has(KAYITSIZ_ROL_ID)) throw new Error('Bu üye kayıtsız değil.');
-  const name = i.options.getString('isim'), age = i.options.getInteger('yas');
-  const button = (g, label, style) => new ButtonBuilder().setCustomId(`kayit:${g}:${m.id}:${age}:${name}`).setLabel(label).setStyle(style);
+  const name = i.options.getString('isim');
+  const button = (g, label, style) => new ButtonBuilder().setCustomId(`kayit:${g}:${m.id}:${name}`).setLabel(label).setStyle(style);
   await i.editReply({
-    embeds: [card(i, `👤 Üye: ${m}\n📝 İsim: **${name}**\n🎂 Yaş: **${age}**\n\nCinsiyeti seç:`)],
+    embeds: [card(i, 'Aşağıdaki butonlardan cinsiyeti seç.', 0xfee75c).setTitle('📋 Kayıt Bekleniyor')
+      .setThumbnail(m.user.displayAvatarURL({ size: 256 }))
+      .addFields({ name: '👤 Üye', value: `${m}`, inline: true }, { name: '📝 İsim', value: `**${name}**`, inline: true })],
     components: [new ActionRowBuilder().addComponents(button('e', '👨 Erkek', ButtonStyle.Primary), button('k', '👩 Kız', ButtonStyle.Danger))],
   });
 });
@@ -122,11 +123,11 @@ cmd('ses', 'Botu ses kanalına sok / çıkar', (s) => s
   return `🎧 ${ch} kanalına bağlanıyorum.`;
 });
 
-async function register(i, m, g, name, age) {
+async function register(i, m, g, name) {
   const role = g === 'e' ? ERKEK_ROL_ID : KIZ_ROL_ID;
   if (!role || !KAYITSIZ_ROL_ID) throw new Error('Kayıt rol ID’leri Render’da eksik.');
   if (!m.roles.cache.has(KAYITSIZ_ROL_ID)) throw new Error('Bu üye kayıtsız değil.');
-  const nick = `${TAG ? TAG + ' ' : ''}${name} | ${age}`.slice(0, 32);
+  const nick = `${TAG ? TAG + ' ' : ''}${name}`.slice(0, 32);
   await swapRoles(m, [...ids(role), ...ids(KAYITLI_ROL_ID)]);
   await m.setNickname(nick);
   (db.names[m.id] ??= []).push(nick);
@@ -134,7 +135,16 @@ async function register(i, m, g, name, age) {
   save();
   await i.guild.channels.cache.get(SOHBET_KANAL_ID)
     ?.send({ content: `🎉 ${m} aramıza katıldı, hoş geldin!`, allowedMentions: { users: [m.id] } }).catch(() => {});
-  return `✅ **Kayıt tamamlandı**\n\n👤 Üye: ${m}\n📝 İsim: **${nick}**\n🛡️ Kaydeden: ${i.user}`;
+  const stat = db.staff[i.user.id];
+  return card(i, `${m} sunucumuza başarıyla kaydedildi! 🎉`, g === 'e' ? 0x3498db : 0xeb459e)
+    .setTitle('✅ Kayıt Tamamlandı')
+    .setThumbnail(m.user.displayAvatarURL({ size: 256 }))
+    .addFields(
+      { name: '📝 Yeni İsim', value: `**${nick}**`, inline: true },
+      { name: '🎭 Cinsiyet', value: g === 'e' ? '👨 Erkek' : '👩 Kız', inline: true },
+      { name: '🛡️ Kaydeden', value: `${i.user}`, inline: true },
+      { name: '📊 Yetkilinin Toplam Kaydı', value: `**${stat.e + stat.k}** (👨 ${stat.e} • 👩 ${stat.k})` },
+    );
 }
 
 client.on(Events.InteractionCreate, async (i) => {
@@ -145,9 +155,9 @@ client.on(Events.InteractionCreate, async (i) => {
     if (button) {
       if (i.user.id !== i.message.interactionMetadata?.user.id) throw new Error('Butona sadece komutu kullanan basabilir.');
       await i.deferUpdate();
-      const [, g, id, age, ...name] = i.customId.split(':');
+      const [, g, id, ...name] = i.customId.split(':');
       const m = check(i, await i.guild.members.fetch(id).catch(() => null));
-      return await i.editReply({ embeds: [card(i, await register(i, m, g, name.join(':'), age))], components: [] });
+      return await i.editReply({ embeds: [await register(i, m, g, name.join(':'))], components: [] });
     }
     await i.deferReply(i.commandName === 'yedek' ? { flags: MessageFlags.Ephemeral } : {});
     const out = await run[i.commandName](i);
@@ -167,8 +177,14 @@ client.on(Events.GuildMemberAdd, async (m) => {
   await m.guild.channels.cache.get(KAYIT_KANAL_ID)?.send({
     content: `${m} ${staff.map((r) => `<@&${r}>`).join(' ')}`,
     allowedMentions: { users: [m.id], roles: staff },
-    embeds: [new EmbedBuilder().setColor(0x5865f2).setTitle(`${m.guild.name} • Hoş geldin!`)
-      .setDescription(`${m} aramıza katıldı.\n\n📅 Hesap açılışı: <t:${Math.floor(m.user.createdTimestamp / 1000)}:R>\n👥 Seninle **${m.guild.memberCount}** kişiyiz.\n\nKayıt için isim ve yaşını yaz.`)
+    embeds: [new EmbedBuilder().setColor(0x5865f2)
+      .setAuthor({ name: m.guild.name, iconURL: m.guild.iconURL() ?? undefined })
+      .setTitle('🎊 Aramıza Hoş Geldin!')
+      .setDescription(`Merhaba ${m}, seninle **${m.guild.memberCount}** kişi olduk! ✨\n\n> Kayıt olmak için **ismini** yaz, yetkililerimiz hemen ilgilenecek.`)
+      .addFields(
+        { name: '📅 Hesap Açılışı', value: `<t:${Math.floor(m.user.createdTimestamp / 1000)}:R>`, inline: true },
+        { name: '🛡️ Kayıt Yetkilileri', value: staff.map((r) => `<@&${r}>`).join(' ') || 'Yetkililer', inline: true },
+      )
       .setThumbnail(m.user.displayAvatarURL({ size: 256 })).setTimestamp()],
   }).catch((e) => console.error(e.message));
 });
