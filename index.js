@@ -2,13 +2,14 @@ const fs = require('fs');
 const http = require('http');
 const {
   Client, GatewayIntentBits: G, Events, SlashCommandBuilder: Slash, EmbedBuilder, MessageFlags,
-  ActionRowBuilder, ButtonBuilder, ButtonStyle,
+  ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType,
 } = require('discord.js');
+const { joinVoiceChannel, getVoiceConnection } = require('@discordjs/voice');
 
 const {
   TOKEN, OWNER_IDS = '', KAYITCI_ROL_ID = '', KAYITSIZ_ROL_ID = '', KAYITLI_ROL_ID = '',
   ERKEK_ROL_ID = '', KIZ_ROL_ID = '', KAYIT_KANAL_ID = '', SOHBET_KANAL_ID = '',
-  TAG = '', DURUM = 'Beyazatlı Family', PORT = 3000,
+  TAG = '', YONETICI_ROL_ID = '', DURUM = 'Beyazatlı Family', PORT = 3000,
 } = process.env;
 if (!TOKEN) throw new Error('TOKEN ortam değişkeni eksik!');
 http.createServer((_, res) => res.end('Kayıt botu aktif')).listen(PORT);
@@ -19,7 +20,7 @@ catch { try { if (process.env.VERI_JSON) db = JSON.parse(process.env.VERI_JSON);
 const save = () => fs.writeFileSync('data.json', JSON.stringify(db));
 
 const client = new Client({
-  intents: [G.Guilds, G.GuildMembers],
+  intents: [G.Guilds, G.GuildMembers, G.GuildVoiceStates],
   presence: { activities: [{ name: DURUM, state: DURUM, type: 4 }] },
 });
 
@@ -88,6 +89,39 @@ cmd('yedek', 'Kayıt verisini yedekle (sahip)', null, async (i) => {
   await i.editReply({ files: [{ attachment: Buffer.from(JSON.stringify(db)), name: 'veri.json' }] });
 });
 
+/* ---------- Ses ---------- */
+function joinVoice(ch) {
+  getVoiceConnection(ch.guild.id)?.destroy();
+  joinVoiceChannel({ channelId: ch.id, guildId: ch.guild.id, adapterCreator: ch.guild.voiceAdapterCreator, selfDeaf: true, selfMute: true })
+    .on('error', (e) => console.error('Ses:', e.message));
+}
+// Kayıtlı kanalda değilse geri girer
+function keepVoice() {
+  for (const g of client.guilds.cache.values()) {
+    const ch = g.channels.cache.get(db.voice?.[g.id]);
+    if (!ch) continue;
+    const state = getVoiceConnection(g.id)?.state.status;
+    if (!state || state === 'disconnected' || g.members.me?.voice.channelId !== ch.id) joinVoice(ch);
+  }
+}
+setInterval(() => client.isReady() && keepVoice(), 60_000);
+
+cmd('ses', 'Botu ses kanalına sok / çıkar', (s) => s
+  .addSubcommand((c) => c.setName('katil').setDescription('Kanala katıl').addChannelOption((o) => o.setName('kanal').setDescription('Ses kanalı').setRequired(true).addChannelTypes(ChannelType.GuildVoice, ChannelType.GuildStageVoice)))
+  .addSubcommand((c) => c.setName('ayril').setDescription('Kanaldan ayrıl')), (i) => {
+  if (!isOwner(i) && !i.member.roles.cache.some((r) => ids(YONETICI_ROL_ID).includes(r.id)))
+    throw new Error('Bu komutu sadece yönetici rolündekiler kullanabilir.');
+  db.voice ??= {};
+  if (i.options.getSubcommand() === 'ayril') {
+    delete db.voice[i.guildId]; save(); getVoiceConnection(i.guildId)?.destroy();
+    return '👋 Ayrıldım.';
+  }
+  const ch = i.options.getChannel('kanal');
+  if (!ch.joinable) throw new Error('O kanala bağlanma iznim yok.');
+  db.voice[i.guildId] = ch.id; save(); joinVoice(ch);
+  return `🎧 ${ch} kanalına bağlanıyorum.`;
+});
+
 async function register(i, m, g, name, age) {
   const role = g === 'e' ? ERKEK_ROL_ID : KIZ_ROL_ID;
   if (!role || !KAYITSIZ_ROL_ID) throw new Error('Kayıt rol ID’leri Render’da eksik.');
@@ -107,7 +141,7 @@ client.on(Events.InteractionCreate, async (i) => {
   const button = i.isButton() && i.customId.startsWith('kayit:');
   if (!i.inGuild() || !(button || i.isChatInputCommand())) return;
   try {
-    if (!isStaff(i)) throw new Error('Bu işlemi sadece kayıt yetkilileri yapabilir.');
+    if (i.commandName !== 'ses' && !isStaff(i)) throw new Error('Bu işlemi sadece kayıt yetkilileri yapabilir.');
     if (button) {
       if (i.user.id !== i.message.interactionMetadata?.user.id) throw new Error('Butona sadece komutu kullanan basabilir.');
       await i.deferUpdate();
@@ -141,6 +175,6 @@ client.on(Events.GuildMemberAdd, async (m) => {
 
 const setup = (g) => g.commands.set(commands).catch((e) => console.error(e.message));
 client.on(Events.GuildCreate, setup);
-client.once(Events.ClientReady, () => { console.log(`${client.user.tag} hazır`); client.guilds.cache.forEach(setup); });
+client.once(Events.ClientReady, () => { console.log(`${client.user.tag} hazır`); client.guilds.cache.forEach(setup); keepVoice(); });
 process.on('unhandledRejection', (e) => console.error(e));
 client.login(TOKEN);
