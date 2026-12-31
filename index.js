@@ -15,9 +15,10 @@ const {
 if (!TOKEN) throw new Error('TOKEN ortam değişkeni eksik!');
 http.createServer((_, res) => res.end('Kayıt botu aktif')).listen(PORT);
 
-let db = { names: {}, staff: {} };
+let db = { names: {}, staff: {}, tempChannels: {} };
 try { db = JSON.parse(fs.readFileSync('data.json')); }
 catch { try { if (process.env.VERI_JSON) db = JSON.parse(process.env.VERI_JSON); } catch { console.error('VERI_JSON bozuk'); } }
+db.tempChannels ??= {};
 const save = () => {
   fs.writeFileSync('data.tmp', JSON.stringify(db));
   fs.renameSync('data.tmp', 'data.json');
@@ -33,6 +34,8 @@ const ids = (v) => v.split(',').map((s) => s.trim()).filter(Boolean);
 const isOwner = (i) => i.user.id === i.guild.ownerId || ids(OWNER_IDS).includes(i.user.id);
 const isStaff = (i) => isOwner(i) || i.member.roles.cache.some((r) => ids(KAYITCI_ROL_ID).includes(r.id));
 const isUnregistered = (m) => ids(KAYITSIZ_ROL_ID).some((id) => m.roles.cache.has(id));
+
+const KAYIT_BEKLEME = KAYIT_BEKLEME_SES_KANAL_ID || GIRIS_SES_KANAL_ID;
 
 const card = (i, text, color = 0x5865f2) => new EmbedBuilder()
   .setColor(color)
@@ -143,9 +146,6 @@ cmd('ses', 'Kayıt botunun ses kanalına katılmasını veya ayrılmasını yön
 });
 
 /* ---------- Otomatik Ses Kanalı ---------- */
-const tempChannels = new Map(); // kanalId -> sahipId
-const KAYIT_BEKLEME = KAYIT_BEKLEME_SES_KANAL_ID || GIRIS_SES_KANAL_ID;
-
 async function createTempChannel(member) {
   const guild = member.guild;
   const category = guild.channels.cache.get(KATEGORI_ID);
@@ -173,7 +173,11 @@ async function createTempChannel(member) {
       ],
     });
 
-    tempChannels.set(channel.id, member.id);
+    // ⚠️ KAYIT_BEKLEME kanalını asla tempChannels'e kaydetme
+    if (channel.id !== KAYIT_BEKLEME) {
+      db.tempChannels[channel.id] = member.id;
+      save();
+    }
 
     if (member.voice.channelId) {
       await member.voice.setChannel(channel).catch((e) => console.error('Taşıma hatası:', e.message));
@@ -191,7 +195,7 @@ client.on(Events.VoiceStateUpdate, async (oldState, newState) => {
 
   // Kayıt bekleme kanalına girince yeni kanal aç ve taşı
   if (KAYIT_BEKLEME && newState.channelId === KAYIT_BEKLEME && oldState.channelId !== KAYIT_BEKLEME) {
-    const existing = [...tempChannels.entries()].find(([, ownerId]) => ownerId === member.id);
+    const existing = Object.entries(db.tempChannels).find(([, ownerId]) => ownerId === member.id);
     if (existing) {
       const existingChannel = member.guild.channels.cache.get(existing[0]);
       if (existingChannel) {
@@ -202,18 +206,21 @@ client.on(Events.VoiceStateUpdate, async (oldState, newState) => {
     await createTempChannel(member);
   }
 
-  // Geçici kanal boş kalınca sil
-  if (oldState.channelId && tempChannels.has(oldState.channelId)) {
+  // ⚠️ KAYIT_BEKLEME kanalını ASLA silme
+  if (oldState.channelId
+      && oldState.channelId !== KAYIT_BEKLEME
+      && db.tempChannels[oldState.channelId]) {
     const oldChannel = member.guild.channels.cache.get(oldState.channelId);
     if (oldChannel && oldChannel.members.size === 0) {
-      tempChannels.delete(oldChannel.id);
+      delete db.tempChannels[oldChannel.id];
+      save();
       await oldChannel.delete().catch((e) => console.error('Kanal silinemedi:', e.message));
     }
   }
 });
 
 client.on(Events.GuildMemberUpdate, async (oldMember, newMember) => {
-  const entry = [...tempChannels.entries()].find(([, ownerId]) => ownerId === newMember.id);
+  const entry = Object.entries(db.tempChannels).find(([, ownerId]) => ownerId === newMember.id);
   if (!entry) return;
   const channel = newMember.guild.channels.cache.get(entry[0]);
   if (!channel) return;
@@ -378,11 +385,13 @@ client.on(Events.GuildMemberAdd, async (m) => {
 client.on(Events.GuildMemberRemove, async (m) => {
   if (m.user.bot) return;
 
-  const entry = [...tempChannels.entries()].find(([, ownerId]) => ownerId === m.id);
-  if (entry) {
+  // ⚠️ KAYIT_BEKLEME kanalını ASLA silme
+  const entry = Object.entries(db.tempChannels).find(([, ownerId]) => ownerId === m.id);
+  if (entry && entry[0] !== KAYIT_BEKLEME) {
     const channel = m.guild.channels.cache.get(entry[0]);
     if (channel && channel.members.size === 0) {
-      tempChannels.delete(channel.id);
+      delete db.tempChannels[channel.id];
+      save();
       await channel.delete().catch((e) => console.error('Kanal silinemedi:', e.message));
     }
   }
@@ -413,17 +422,15 @@ client.once(Events.ClientReady, async () => {
   client.guilds.cache.forEach(setup);
   keepVoice();
 
-  if (KATEGORI_ID) {
-    for (const guild of client.guilds.cache.values()) {
-      const category = guild.channels.cache.get(KATEGORI_ID);
-      if (!category) continue;
-      for (const ch of category.children.cache.values()) {
-        if (ch.type === ChannelType.GuildVoice && ch.members.size === 0) {
-          await ch.delete().catch(() => {});
-        }
-      }
-    }
+  // ⚠️ KAYIT_BEKLEME yanlışlıkla tempChannels'e girmişse temizle
+  if (KAYIT_BEKLEME && db.tempChannels[KAYIT_BEKLEME]) {
+    delete db.tempChannels[KAYIT_BEKLEME];
+    save();
+    console.log('KAYIT_BEKLEME, tempChannels listesinden temizlendi.');
   }
+
+  // Not: Kategori içi otomatik temizlik KALDIRILDI.
+  // Kayıt bekleme kanalı ve diğer kalıcı kanallar artık asla silinmez.
 });
 process.on('unhandledRejection', (e) => console.error(e));
 client.login(TOKEN);
