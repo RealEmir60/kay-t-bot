@@ -63,6 +63,12 @@ function cmd(name, desc, build, fn) {
 }
 const user = (s) => s.addUserOption((o) => o.setName('kullanici').setDescription('Kullanıcı').setRequired(true));
 
+const tagged = (name) => `${TAG ? TAG + ' ' : ''}${name}`.slice(0, 32);
+// Kayıtla ilgili tüm kartlarda aynı tasarım
+const panelCard = (i, m, color, title, text) => card(i, text, color)
+  .setTitle(title)
+  .setThumbnail(m.user.displayAvatarURL({ size: 256 }));
+
 cmd('kayit', 'Üye için isimli kayıt paneli oluştur', (s) => {
   user(s);
   s.addStringOption((o) => o.setName('isim').setDescription('İsim').setRequired(true).setMaxLength(20));
@@ -72,14 +78,18 @@ cmd('kayit', 'Üye için isimli kayıt paneli oluştur', (s) => {
   const name = i.options.getString('isim');
   const button = (g, label, style) => new ButtonBuilder().setCustomId(`kayit:${g}:${m.id}:${name}`).setLabel(label).setStyle(style);
   await i.editReply({
-    embeds: [card(i, 'Aşağıdaki butonlardan cinsiyeti seç.', 0xfee75c).setTitle('📋 Kayıt Bekleniyor')
-      .setThumbnail(m.user.displayAvatarURL({ size: 256 }))
+    embeds: [panelCard(i, m, 0x2b2d31, '📋 Kayıt İşlemi',
+      `${m} için kayıt hazır.\nDevam etmek için aşağıdan **cinsiyet** seç.`)
       .addFields(
-        { name: '👤 Üye', value: `${m}\n\`${m.user.tag}\``, inline: true },
-        { name: '📝 Kayıt adı', value: `**${name}**`, inline: true },
-        { name: '📅 Hesap açılışı', value: `<t:${Math.floor(m.user.createdTimestamp / 1000)}:R>`, inline: true },
+        { name: 'Kayıt İsmi', value: `> ${tagged(name)}`, inline: false },
+        { name: 'Hesap Açılışı', value: `> <t:${Math.floor(m.user.createdTimestamp / 1000)}:R>`, inline: true },
+        { name: 'Sunucuya Katılım', value: `> <t:${Math.floor(m.joinedTimestamp / 1000)}:R>`, inline: true },
       )],
-    components: [new ActionRowBuilder().addComponents(button('e', '👨 Erkek', ButtonStyle.Primary), button('k', '👩 Kız', ButtonStyle.Danger))],
+    components: [new ActionRowBuilder().addComponents(
+      button('e', '👨 Erkek', ButtonStyle.Primary),
+      button('k', '👩 Kız', ButtonStyle.Danger),
+      button('x', '✖️ İptal', ButtonStyle.Secondary),
+    )],
   });
 });
 
@@ -87,8 +97,9 @@ cmd('kayitsiz', 'Üyenin kaydını sıfırla ve kayıtsız rolünü ver', user, 
   const m = check(i, i.options.getMember('kullanici'));
   if (!KAYITSIZ_ROL_ID) throw new Error('KAYITSIZ_ROL_ID eksik.');
   await swapRoles(m, ids(KAYITSIZ_ROL_ID));
-  await m.setNickname('Kayıtsız');
-  return `↩️ ${m} kayıtsıza atıldı.`;
+  await m.setNickname(null); // kayıt ismini kaldırır, kendi adı görünür
+  await i.editReply({ embeds: [panelCard(i, m, 0xe67e22, '↩️ Kayıt Sıfırlandı', `${m} kayıtsıza alındı.`)
+    .addFields({ name: 'İşlemi Yapan', value: `> ${i.user}` })] });
 });
 cmd('isimler', 'Üyenin önceki kayıt isimlerini görüntüle', user, (i) =>
   db.names[i.options.getUser('kullanici').id]?.slice(-15).join('\n') || 'Kayıtlı isim yok.');
@@ -138,7 +149,7 @@ async function register(i, m, g, name) {
   const role = g === 'e' ? ERKEK_ROL_ID : KIZ_ROL_ID;
   if (!role || !KAYITSIZ_ROL_ID) throw new Error('Kayıt rol ID’leri Render’da eksik.');
   if (!isUnregistered(m)) throw new Error('Bu üye kayıtsız değil.');
-  const nick = `${TAG ? TAG + ' ' : ''}${name}`.slice(0, 32);
+  const nick = tagged(name);
   await swapRoles(m, [...ids(role), ...ids(KAYITLI_ROL_ID)]);
   await m.setNickname(nick);
   (db.names[m.id] ??= []).push(nick);
@@ -150,27 +161,18 @@ async function register(i, m, g, name) {
       content: `${m}`,
       allowedMentions: { users: [m.id] },
       embeds: [new EmbedBuilder().setColor(g === 'e' ? 0x3498db : 0xeb459e)
-        .setAuthor({ name: `${DURUM} • Kayıt Sistemi`, iconURL: i.guild.iconURL() ?? undefined })
-        .setTitle('🎉 Kayıt tamamlandı')
-        .setDescription(`${m} aramıza katıldı. Kendisine hoş geldin deyin!`)
-        .addFields(
-          { name: '📝 Yeni isim', value: `**${nick}**`, inline: true },
-          { name: '🛡️ Kaydı yapan', value: `${i.user}`, inline: true },
-        )
+        .setAuthor({ name: `${DURUM} • Aramıza Yeni Biri Katıldı`, iconURL: i.guild.iconURL() ?? undefined })
+        .setDescription(`### 🎉 Hoş geldin, ${nick}!\nSeni aramızda görmek çok güzel. Keyifli vakit geçirmeni dileriz.`)
         .setThumbnail(m.user.displayAvatarURL({ size: 256 }))
-        .setFooter({ text: i.guild.name })
+        .setFooter({ text: `${i.guild.name} • ${i.guild.memberCount} üye`, iconURL: i.guild.iconURL() ?? undefined })
         .setTimestamp()],
     }).catch((e) => console.error('Kayıt duyurusu gönderilemedi:', e.message));
   }
-  const stat = db.staff[i.user.id];
-  return card(i, `${m} sunucumuza başarıyla kaydedildi! 🎉`, g === 'e' ? 0x3498db : 0xeb459e)
-    .setTitle('✅ Kayıt Tamamlandı')
-    .setThumbnail(m.user.displayAvatarURL({ size: 256 }))
+  return panelCard(i, m, 0x2ecc71, '✅ Kayıt Tamamlandı', `${m} başarıyla kaydedildi.`)
     .addFields(
-      { name: '📝 Yeni İsim', value: `**${nick}**`, inline: true },
-      { name: '🎭 Cinsiyet', value: g === 'e' ? '👨 Erkek' : '👩 Kız', inline: true },
-      { name: '🛡️ Kaydeden', value: `${i.user}`, inline: true },
-      { name: '📊 Yetkilinin Toplam Kaydı', value: `**${stat.e + stat.k}** (👨 ${stat.e} • 👩 ${stat.k})` },
+      { name: 'Yeni İsim', value: `> ${nick}`, inline: false },
+      { name: 'Cinsiyet', value: `> ${g === 'e' ? '👨 Erkek' : '👩 Kız'}`, inline: true },
+      { name: 'Kaydeden', value: `> ${i.user}`, inline: true },
     );
 }
 
@@ -185,6 +187,7 @@ client.on(Events.InteractionCreate, async (i) => {
       if (i.user.id !== i.message.interactionMetadata?.user.id) throw new Error('Butona sadece komutu kullanan basabilir.');
       await i.deferUpdate();
       const [, g, id, ...name] = i.customId.split(':');
+      if (g === 'x') return await i.editReply({ embeds: [card(i, 'Kayıt işlemi iptal edildi.', 0x95a5a6).setTitle('✖️ İptal Edildi')], components: [] });
       if (busy.has(id)) throw new Error('Bu üyenin kaydı zaten yapılıyor.');
       busy.add(id);
       try {
@@ -235,7 +238,6 @@ client.on(Events.GuildMemberAdd, async (m) => {
   if (unregisteredRoles.length) {
     await m.roles.add(unregisteredRoles).catch((e) => console.error('Kayıtsız rolü verilemedi:', e.message));
   }
-  await m.setNickname('Kayıtsız').catch((e) => console.error('Başlangıç takma adı ayarlanamadı:', e.message));
 
   const staffRoles = ids(KAYITCI_ROL_ID);
   const voiceId = db.voice?.[m.guild.id];
