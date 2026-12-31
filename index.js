@@ -10,7 +10,7 @@ const {
   TOKEN, OWNER_IDS = '', KAYITCI_ROL_ID = '', KAYITSIZ_ROL_ID = '', KAYITLI_ROL_ID = '',
   ERKEK_ROL_ID = '', KIZ_ROL_ID = '', KAYIT_KANAL_ID = '', SOHBET_KANAL_ID = '',
   GELEN_GIDEN_KANAL_ID = '', TAG = '', YONETICI_ROL_ID = '', DURUM = 'Beyazatlı Family', PORT = 3000,
-  GIRIS_SES_KANAL_ID = '', KATEGORI_ID = '',
+  GIRIS_SES_KANAL_ID = '', KATEGORI_ID = '', KAYIT_BEKLEME_SES_KANAL_ID = '',
 } = process.env;
 if (!TOKEN) throw new Error('TOKEN ortam değişkeni eksik!');
 http.createServer((_, res) => res.end('Kayıt botu aktif')).listen(PORT);
@@ -144,6 +144,7 @@ cmd('ses', 'Kayıt botunun ses kanalına katılmasını veya ayrılmasını yön
 
 /* ---------- Otomatik Ses Kanalı ---------- */
 const tempChannels = new Map(); // kanalId -> sahipId
+const KAYIT_BEKLEME = KAYIT_BEKLEME_SES_KANAL_ID || GIRIS_SES_KANAL_ID;
 
 async function createTempChannel(member) {
   const guild = member.guild;
@@ -188,7 +189,8 @@ client.on(Events.VoiceStateUpdate, async (oldState, newState) => {
   const member = newState.member;
   if (!member || member.user.bot) return;
 
-  if (newState.channelId === GIRIS_SES_KANAL_ID && oldState.channelId !== GIRIS_SES_KANAL_ID) {
+  // Kayıt bekleme kanalına girince yeni kanal aç ve taşı
+  if (KAYIT_BEKLEME && newState.channelId === KAYIT_BEKLEME && oldState.channelId !== KAYIT_BEKLEME) {
     const existing = [...tempChannels.entries()].find(([, ownerId]) => ownerId === member.id);
     if (existing) {
       const existingChannel = member.guild.channels.cache.get(existing[0]);
@@ -200,6 +202,7 @@ client.on(Events.VoiceStateUpdate, async (oldState, newState) => {
     await createTempChannel(member);
   }
 
+  // Geçici kanal boş kalınca sil
   if (oldState.channelId && tempChannels.has(oldState.channelId)) {
     const oldChannel = member.guild.channels.cache.get(oldState.channelId);
     if (oldChannel && oldChannel.members.size === 0) {
@@ -314,13 +317,13 @@ client.on(Events.GuildMemberAdd, async (m) => {
   }
 
   const staffRoles = ids(KAYITCI_ROL_ID);
-  const voiceId = db.voice?.[m.guild.id];
+  const voiceId = KAYIT_BEKLEME || db.voice?.[m.guild.id];
   const dmSent = await sendWelcomeDM(m, voiceId);
 
   const registerChannel = m.guild.channels.cache.get(KAYIT_KANAL_ID);
   if (registerChannel?.isTextBased()) {
-    const voiceInstruction = voiceId
-      ? `🎙️ Kayıt olmak için <#${voiceId}> ses kanalına katıl; kayıt ekibimiz sana yardımcı olsun.`
+    const voiceInstruction = KAYIT_BEKLEME
+      ? `🎙️ Kayıt olmak için <#${KAYIT_BEKLEME}> ses kanalına katıl; kayıt ekibimiz sana yardımcı olsun.`
       : '🎙️ Kayıt ses kanalına katılarak kayıt yetkililerimizle görüşebilirsin.';
     const welcome = new EmbedBuilder()
       .setColor(0x5865f2)
@@ -336,10 +339,19 @@ client.on(Events.GuildMemberAdd, async (m) => {
       .setFooter({ text: `Kayıt için hazır olduğunda ekibimiz yardımcı olacak • ${DURUM}` })
       .setTimestamp();
     const hiddenTag = staffRoles.length ? ` ||${staffRoles.map((id) => `<@&${id}>`).join(' ')}||` : '';
+    const components = KAYIT_BEKLEME ? [
+      new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+          .setLabel('🎙️ Kayıt Sesine Katıl')
+          .setStyle(ButtonStyle.Link)
+          .setURL(`https://discord.com/channels/${m.guild.id}/${KAYIT_BEKLEME}`)
+      )
+    ] : [];
     await registerChannel.send({
       content: `${m}${hiddenTag}`,
       allowedMentions: { users: [m.id], roles: staffRoles },
       embeds: [welcome],
+      components,
     }).catch((e) => console.error('Hoş geldin mesajı gönderilemedi:', e.message));
   }
 
@@ -366,7 +378,6 @@ client.on(Events.GuildMemberAdd, async (m) => {
 client.on(Events.GuildMemberRemove, async (m) => {
   if (m.user.bot) return;
 
-  // Üye geçici ses kanalındaysa ve kanal boş kaldıysa sil
   const entry = [...tempChannels.entries()].find(([, ownerId]) => ownerId === m.id);
   if (entry) {
     const channel = m.guild.channels.cache.get(entry[0]);
